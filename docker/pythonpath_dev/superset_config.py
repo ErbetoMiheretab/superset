@@ -28,6 +28,18 @@ from flask_caching.backends.filesystemcache import FileSystemCache
 
 logger = logging.getLogger()
 
+# Allow PyMySQL to satisfy MySQLdb imports (e.g., MySQLEngineSpec.get_datatype
+# in Superset 6.1.0) when mysqlclient is not installed.
+try:
+    import MySQLdb  # noqa: F401
+except ImportError:
+    try:
+        import pymysql
+
+        pymysql.install_as_MySQLdb()
+    except ImportError:
+        pass
+
 DATABASE_DIALECT = os.getenv("DATABASE_DIALECT")
 DATABASE_USER = os.getenv("DATABASE_USER")
 DATABASE_PASSWORD = os.getenv("DATABASE_PASSWORD")
@@ -81,14 +93,21 @@ THUMBNAIL_CACHE_CONFIG = CACHE_CONFIG
 
 class CeleryConfig:
     broker_url = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_CELERY_DB}"
-    imports = (
+    imports = [
         "superset.sql_lab",
-        "superset.tasks.deletion_retention",
         "superset.tasks.scheduler",
         "superset.tasks.thumbnails",
         "superset.tasks.cache",
+    ]
+    for _optional_task in (
+        "superset.tasks.deletion_retention",
         "superset.tasks.export_dashboard_excel",
-    )
+    ):
+        try:
+            __import__(_optional_task)
+            imports.append(_optional_task)
+        except ImportError:
+            pass
     result_backend = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_RESULTS_DB}"
     worker_prefetch_multiplier = 1
     task_acks_late = False
@@ -101,14 +120,16 @@ class CeleryConfig:
             "task": "reports.prune_log",
             "schedule": crontab(minute=10, hour=0),
         },
-        # Gated on the SOFT_DELETE feature flag, which is off by default: the
-        # task is scheduled either way, but purges nothing while the flag is
-        # unset. Enable it in FEATURE_FLAGS below to exercise retention locally.
-        "deletion_retention.purge_soft_deleted": {
+    }
+    try:
+        import superset.tasks.deletion_retention  # noqa: F401
+
+        beat_schedule["deletion_retention.purge_soft_deleted"] = {
             "task": "deletion_retention.purge_soft_deleted",
             "schedule": crontab(minute=0, hour=0),
-        },
-    }
+        }
+    except ImportError:
+        pass
 
 
 CELERY_CONFIG = CeleryConfig
